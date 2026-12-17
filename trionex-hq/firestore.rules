@@ -1,0 +1,49 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function profile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasProfile() { return exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isActive() { return signedIn() && hasProfile() && profile().active == true; }
+    function isFounder() { return isActive() && profile().role == 'founder'; }
+
+    // Users
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isFounder());
+      // Pehli baar sirf Founder ka email Founder profile bana sakta hai
+      allow create: if isFounder()
+        || (request.auth.uid == uid
+            && request.auth.token.email == 'FOUNDER_EMAIL_HERE'
+            && request.resource.data.role == 'founder');
+      allow update: if isFounder();
+    }
+
+    // Clients (sirf naam list)
+    match /clients/{id} {
+      allow read: if isActive();
+      allow write: if isFounder();
+    }
+
+    // Tasks
+    match /tasks/{id} {
+      allow read: if isFounder() || (isActive() && resource.data.assignedTo == request.auth.uid);
+      allow create, delete: if isFounder();
+      allow update: if isFounder()
+        || (isActive()
+            && resource.data.assignedTo == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && request.resource.data.status in ['in_progress', 'submitted']);
+    }
+
+    // Work updates (employee ka written feedback + Founder ka decision)
+    match /updates/{id} {
+      allow read: if isFounder() || (isActive() && resource.data.byUid == request.auth.uid);
+      allow create: if isActive()
+        && request.resource.data.byUid == request.auth.uid
+        && request.resource.data.decision == 'pending';
+      allow update: if isFounder();
+      allow delete: if false;
+    }
+  }
+}
