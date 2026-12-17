@@ -6,6 +6,12 @@ import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
 import { ROLES } from './lib.js';
 import { Icon } from './icons.jsx';
+import logoUrl from './logo.png';
+
+// Logo: src/logo.png
+function Logo({ size = 'lg' }) {
+  return <img src={logoUrl} alt="Trionex India" className={`logo-img ${size}`} />;
+}
 import Dashboard from './pages/Dashboard.jsx';
 import Tasks from './pages/Tasks.jsx';
 import Approvals from './pages/Approvals.jsx';
@@ -45,7 +51,7 @@ function Login() {
   return (
     <div className="login-page">
       <div className="login-brand">
-        <div className="logo-mark">T</div>
+        <Logo size="lg" />
         <h2>Trionex India</h2>
         <p>Agency Control Center</p>
         <ul>
@@ -132,7 +138,7 @@ export default function App() {
   return (
     <div className="layout">
       <aside className="side">
-        <div className="brand"><span className="logo-mark sm">T</span><span>Trionex HQ</span></div>
+        <div className="brand"><Logo size="sm" /><span>Trionex India</span></div>
         <nav>
           {nav.map(([k, label]) => (
             <button key={k} className={current === k ? 'active' : ''} onClick={() => setPage(k)}>
