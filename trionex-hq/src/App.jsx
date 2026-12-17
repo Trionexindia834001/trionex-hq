@@ -5,6 +5,7 @@ import {
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
 import { ROLES } from './lib.js';
+import { Icon } from './icons.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Tasks from './pages/Tasks.jsx';
 import Approvals from './pages/Approvals.jsx';
@@ -42,19 +43,31 @@ function Login() {
   };
 
   return (
-    <div className="login-wrap">
-      <form className="card login" onSubmit={submit}>
-        <h1>Trionex HQ</h1>
-        <p className="muted">Agency Control Center</p>
-        <label>Email</label>
-        <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <label>Password</label>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-        {err && <div className="error">{err}</div>}
-        {msg && <div className="ok">{msg}</div>}
-        <button className="btn primary" disabled={busy}>{busy ? 'Wait...' : 'Login'}</button>
-        <button type="button" className="link" onClick={reset}>Password bhool gaye?</button>
-      </form>
+    <div className="login-page">
+      <div className="login-brand">
+        <div className="logo-mark">T</div>
+        <h2>Trionex India</h2>
+        <p>Agency Control Center</p>
+        <ul>
+          <li>Saare clients aur tasks ek jagah</li>
+          <li>Har kaam par Founder approval</li>
+          <li>Team ki daily performance ek nazar mein</li>
+        </ul>
+      </div>
+      <div className="login-form-wrap">
+        <form className="login" onSubmit={submit}>
+          <h1>Welcome back</h1>
+          <p className="muted">Apne account mein login karein</p>
+          <label>Email</label>
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <label>Password</label>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          {err && <div className="error">{err}</div>}
+          {msg && <div className="ok">{msg}</div>}
+          <button className="btn primary block" disabled={busy}>{busy ? 'Wait...' : 'Login'}</button>
+          <button type="button" className="link" onClick={reset}>Password bhool gaye?</button>
+        </form>
+      </div>
     </div>
   );
 }
@@ -112,21 +125,28 @@ export default function App() {
     ? [['dashboard', 'Dashboard'], ['tasks', 'All Tasks'], ['approvals', 'Approvals'],
        ['updates', 'Work Updates'], ['clients', 'Clients'], ['team', 'Team']]
     : [['tasks', 'My Tasks'], ['updates', 'My Updates']];
+  const iconOf = { dashboard: 'dashboard', tasks: 'tasks', approvals: 'approvals', updates: 'updates', clients: 'clients', team: 'team' };
+  const initials = (profile.name || '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase();
   const current = nav.some(([k]) => k === page) ? page : nav[0][0];
 
   return (
     <div className="layout">
       <aside className="side">
-        <div className="brand">Trionex HQ</div>
+        <div className="brand"><span className="logo-mark sm">T</span><span>Trionex HQ</span></div>
         <nav>
           {nav.map(([k, label]) => (
-            <button key={k} className={current === k ? 'active' : ''} onClick={() => setPage(k)}>{label}</button>
+            <button key={k} className={current === k ? 'active' : ''} onClick={() => setPage(k)}>
+              <Icon name={iconOf[k]} /><span>{label}</span>
+            </button>
           ))}
         </nav>
         <div className="who">
-          <div><b>{profile.name}</b></div>
-          <div className="muted small">{ROLES[profile.role]}</div>
-          <button className="btn small-btn" onClick={() => signOut(auth)}>Logout</button>
+          <div className="avatar">{initials}</div>
+          <div className="who-text">
+            <b>{profile.name}</b>
+            <span>{ROLES[profile.role]}</span>
+          </div>
+          <button className="icon-btn" title="Logout" onClick={() => signOut(auth)}><Icon name="logout" /></button>
         </div>
       </aside>
       <main className="main">
