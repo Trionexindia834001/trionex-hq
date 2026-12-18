@@ -3,7 +3,7 @@ import {
   collection, doc, onSnapshot, updateDoc, query, where, orderBy, limit, writeBatch, setDoc, serverTimestamp,
 } from 'firebase/firestore';
 import { db } from '../firebase.js';
-import { useUsers } from '../hooks.js';
+import { useUsers, useClients } from '../hooks.js';
 import { todayStr, fmtTs } from '../lib.js';
 
 // ---------- Helpers (date, CSV import) ----------
@@ -159,6 +159,79 @@ function TempPicker({ lead, disabled }) {
   );
 }
 
+// ---------- Won lead -> Client ----------
+const CODES = { amazon: 'AM', flipkart: 'FK', meesho: 'ME', myntra: 'MY', dm: 'DM', 'web/app': 'WA', 'a+f': 'AF' };
+const plusMonths = (iso, n) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  const t = new Date(y, m - 1 + n, 1);
+  const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+  return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(Math.min(d, last))}`;
+};
+function suggestId(platform, clients) {
+  const code = CODES[(platform || '').toLowerCase()] || (platform || 'GN').replace(/[^A-Za-z]/g, '').slice(0, 2).toUpperCase() || 'GN';
+  const yy = String(new Date().getFullYear()).slice(2);
+  const pre = `TIPL/${code}-${yy}`;
+  const n = clients.filter((c) => (c.clientId || '').startsWith(pre)).length + 1;
+  return `${pre}${pad(n)}`;
+}
+
+function ConvertBox({ lead, onDone }) {
+  const clients = useClients();
+  const guess = lead.service === 'Digital Marketing' ? 'DM' : lead.service === 'Web/App' ? 'Web/App' : '';
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ businessName: lead.businessName || lead.name || '', platform: guess, contact: lead.mobile || '', duration: '1 Month', fee: '', clientId: '' });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  useEffect(() => { if (open) setF((x) => ({ ...x, clientId: suggestId(x.platform, clients) })); }, [open]); // eslint-disable-line
+  const setPlat = (e) => { const v = e.target.value; setF({ ...f, platform: v, clientId: suggestId(v, clients) }); };
+
+  if (lead.clientDocId) {
+    return <div className="ok">Client ban chuka hai{lead.clientCode ? `: ${lead.clientCode}` : ''}. Clients page mein dekhein.</div>;
+  }
+  if (!open) return <button className="btn primary" style={{ marginTop: 0 }} onClick={() => setOpen(true)}>Client banayein</button>;
+
+  const create = async (e) => {
+    e.preventDefault();
+    if (!f.businessName.trim()) { setErr('Business name likhein.'); return; }
+    setBusy(true); setErr('');
+    try {
+      const start = todayStr();
+      const months = Number((f.duration.match(/(\d+)/) || [])[1]) || 1;
+      const cref = doc(collection(db, 'clients'));
+      const b = writeBatch(db);
+      b.set(cref, {
+        clientId: f.clientId.trim(), name: f.businessName.trim(), businessName: f.businessName.trim(), platform: f.platform.trim(),
+        contact: f.contact.trim(), startDate: start, serviceType: 'New', duration: f.duration, status: 'Active', active: true,
+        endDate: plusMonths(start, months), notes: `Lead se bana: ${lead.name || ''}${lead.source ? ` (${lead.source})` : ''}`,
+        leadId: lead.id, createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      });
+      if (Number(f.fee) > 0) b.set(doc(db, 'clientFinance', cref.id), { fee: Number(f.fee), updatedAt: serverTimestamp() });
+      b.update(doc(db, 'leads', lead.id), { clientDocId: cref.id, clientCode: f.clientId.trim(), updatedAt: serverTimestamp() });
+      await b.commit();
+      onDone && onDone();
+    } catch (ex) { setErr('Client nahi bana. Dobara try karein.'); setBusy(false); }
+  };
+
+  return (
+    <form className="box" onSubmit={create}>
+      <h3 style={{ marginTop: 0 }}>Is lead ko Client banayein</h3>
+      <div className="grid2">
+        <div><label>Business name</label><input value={f.businessName} onChange={set('businessName')} /></div>
+        <div><label>Platform / Service</label><input list="cv-plat" value={f.platform} onChange={setPlat} placeholder="Amazon, Flipkart, DM, Web/App" />
+          <datalist id="cv-plat">{['Amazon', 'Flipkart', 'Meesho', 'Myntra', 'DM', 'Web/App', 'A+F'].map((p) => <option key={p} value={p} />)}</datalist></div>
+        <div><label>Client ID</label><input value={f.clientId} onChange={set('clientId')} /></div>
+        <div><label>Contact</label><input value={f.contact} onChange={set('contact')} /></div>
+        <div><label>Duration</label><select value={f.duration} onChange={set('duration')}>{['1 Month', '2 Month', '3 Month', '6 Month', '12 Month'].map((d) => <option key={d}>{d}</option>)}</select></div>
+        <div><label>Fee (Rs, optional)</label><input inputMode="numeric" value={f.fee} onChange={set('fee')} /></div>
+      </div>
+      {err && <div className="error">{err}</div>}
+      <div className="row"><button className="btn primary" disabled={busy}>{busy ? 'Wait...' : 'Client banayein'}</button>
+        <button type="button" className="btn" onClick={() => setOpen(false)}>Cancel</button></div>
+    </form>
+  );
+}
+
 // ---------- Lead detail ----------
 function LeadModal({ lead, profile, execs, onClose }) {
   const isFounder = profile.role === 'founder';
@@ -252,6 +325,8 @@ function LeadModal({ lead, profile, execs, onClose }) {
           </div>
         )}
         {err && <div className="error">{err}</div>}
+
+        {isFounder && lead.status === 'Won' && <ConvertBox lead={lead} />}
 
         {(isFounder || lead.assignedTo === profile.id) && (
           <form className="box" onSubmit={saveCall}>
@@ -494,6 +569,18 @@ export default function Leads({ profile }) {
     setBusy(false);
   };
 
+  const bySource = {}; const bySvc = {};
+  leads.forEach((l) => {
+    const add = (m, k) => {
+      const r = m[k] || (m[k] = { total: 0, hot: 0, contacted: 0, won: 0, lost: 0 });
+      r.total++; if (l.temp === 'Hot') r.hot++; if (l.status !== 'New') r.contacted++;
+      if (l.status === 'Won') r.won++; if (l.status === 'Lost') r.lost++;
+    };
+    add(bySource, l.source || 'Unknown');
+    (l.service ? l.service.split(', ') : ['Unknown']).forEach((sv) => add(bySvc, sv));
+  });
+  const reportRows = (m) => Object.entries(m).sort((a, b) => b[1].total - a[1].total);
+
   const views = isFounder
     ? [['all', 'Sab', stats.total], ['unassigned', 'Unassigned', stats.unassigned], ['today', 'Aaj follow-up', stats.today], ['overdue', 'Overdue', stats.overdue]]
     : [['all', 'Meri leads', stats.total], ['today', 'Aaj follow-up', stats.today], ['overdue', 'Overdue', stats.overdue]];
@@ -609,6 +696,26 @@ export default function Leads({ profile }) {
           </tbody>
         </table>
       </div>
+
+      {isFounder && leads.length > 0 && (
+        <>
+          <h2 className="section">Lead source report</h2>
+          {[['Source', bySource], ['Service', bySvc]].map(([label, m]) => (
+            <div className="card tablewrap" key={label} style={{ marginBottom: 12 }}>
+              <table>
+                <thead><tr><th>{label}</th><th>Total leads</th><th>Hot</th><th>Contact hui</th><th>Won</th><th>Lost</th><th>Conversion</th></tr></thead>
+                <tbody>
+                  {reportRows(m).map(([k, r]) => (
+                    <tr key={k}><td><b>{k}</b></td><td>{r.total}</td><td>{r.hot}</td><td>{r.contacted}</td>
+                      <td style={r.won ? { color: '#12805c', fontWeight: 600 } : undefined}>{r.won}</td><td>{r.lost}</td>
+                      <td><b>{Math.round((r.won / r.total) * 100)}%</b></td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </>
+      )}
 
       {isFounder && (
         <>
