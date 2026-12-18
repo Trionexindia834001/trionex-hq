@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { addDoc, collection, doc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { addDoc, collection, doc, updateDoc, deleteDoc, writeBatch, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase.js';
-import { useClients } from '../hooks.js';
+import { useClients, useFinance, billing, inr } from '../hooks.js';
 import { todayStr } from '../lib.js';
 
 // ---------- Helpers (date, CSV import) ----------
@@ -150,8 +150,123 @@ function ClientForm({ initial, onClose, onSave, onDelete, busy, err }) {
   );
 }
 
+// ---------- Payments + Renewal ----------
+function PayModal({ client, fees, payments, onClose }) {
+  const b = billing(client, fees, payments);
+  const mine = payments.filter((p) => p.clientDocId === client.id);
+  const [fee, setFee] = useState(String(b.fee || ''));
+  const [amt, setAmt] = useState('');
+  const [date, setDate] = useState(todayStr());
+  const [mode, setMode] = useState('UPI');
+  const [note, setNote] = useState('');
+  const [rDur, setRDur] = useState(client.duration || '1 Month');
+  const [rFee, setRFee] = useState(String(b.fee || ''));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const today = todayStr();
+
+  const saveFee = async () => {
+    setBusy(true); setErr('');
+    try { await setDoc(doc(db, 'clientFinance', client.id), { fee: Number(fee) || 0, updatedAt: serverTimestamp() }, { merge: true }); }
+    catch (ex) { setErr('Fee save nahi hui.'); }
+    setBusy(false);
+  };
+  const addPay = async (e) => {
+    e.preventDefault();
+    if (!(Number(amt) > 0)) { setErr('Amount likhein.'); return; }
+    setBusy(true); setErr('');
+    try {
+      await addDoc(collection(db, 'payments'), {
+        clientDocId: client.id, clientName: client.businessName, clientId: client.clientId || '',
+        amount: Number(amt), date, mode, note: note.trim(), cycleStart: client.startDate || '', createdAt: serverTimestamp(),
+      });
+      setAmt(''); setNote('');
+    } catch (ex) { setErr('Payment save nahi hui.'); }
+    setBusy(false);
+  };
+  const delPay = async (p) => {
+    if (!window.confirm(`${inr(p.amount)} ki entry delete karein?`)) return;
+    await deleteDoc(doc(db, 'payments', p.id));
+  };
+  const renew = async () => {
+    if (!window.confirm(`${client.businessName} ko ${rDur} ke liye renew karein?`)) return;
+    setBusy(true); setErr('');
+    const start = client.endDate && client.endDate >= today ? client.endDate : today;
+    try {
+      const bt = writeBatch(db);
+      bt.update(doc(db, 'clients', client.id), {
+        startDate: start, duration: rDur, endDate: addMonths(start, monthsOf(rDur)), serviceType: 'Re-New',
+        status: 'Active', active: true, updatedAt: serverTimestamp(),
+      });
+      bt.set(doc(db, 'clientFinance', client.id), { fee: Number(rFee) || 0, updatedAt: serverTimestamp() }, { merge: true });
+      await bt.commit();
+      onClose();
+    } catch (ex) { setErr('Renew nahi hua.'); setBusy(false); }
+  };
+
+  const left = client.endDate ? Math.round((new Date(client.endDate) - new Date(today)) / 86400000) : null;
+  return (
+    <div className="overlay" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="row between"><h2>{client.businessName}</h2><button className="btn small-btn" onClick={onClose}>Close</button></div>
+        <div className="meta">
+          <span>ID: <b>{client.clientId || '-'}</b></span>
+          <span>Period: <b>{dmy(client.startDate)} to {dmy(client.endDate)}</b></span>
+          {left !== null && <span style={{ color: left < 0 ? '#c4302b' : left <= 7 ? '#b45f06' : undefined }}>
+            <b>{left < 0 ? `${-left} din pehle expire` : left === 0 ? 'Aaj expire' : `${left} din baaki`}</b></span>}
+        </div>
+        <div className="stats" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+          <div className="stat" style={{ cursor: 'default', padding: 12 }}><div className="num" style={{ fontSize: 20 }}>{inr(b.fee)}</div><div className="stat-label">Fee</div></div>
+          <div className="stat" style={{ cursor: 'default', padding: 12 }}><div className="num" style={{ fontSize: 20, color: '#12805c' }}>{inr(b.got)}</div><div className="stat-label">Mila</div></div>
+          <div className="stat" style={{ cursor: 'default', padding: 12 }}><div className="num" style={{ fontSize: 20, color: b.pending ? '#c4302b' : undefined }}>{inr(b.pending)}</div><div className="stat-label">Pending</div></div>
+        </div>
+        {err && <div className="error">{err}</div>}
+
+        <div className="box">
+          <h3 style={{ marginTop: 0 }}>Is period ki fee</h3>
+          <div className="row"><input inputMode="numeric" value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Total fee (Rs)" style={{ maxWidth: 200 }} />
+            <button className="btn" style={{ marginTop: 0 }} disabled={busy} onClick={saveFee}>Fee save</button></div>
+        </div>
+
+        <form className="box" onSubmit={addPay}>
+          <h3 style={{ marginTop: 0 }}>Payment mili</h3>
+          <div className="grid2">
+            <div><label>Amount (Rs)</label><input inputMode="numeric" value={amt} onChange={(e) => setAmt(e.target.value)} /></div>
+            <div><label>Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+            <div><label>Mode</label><select value={mode} onChange={(e) => setMode(e.target.value)}>{['UPI', 'Bank', 'Cash', 'Cheque', 'Other'].map((m) => <option key={m}>{m}</option>)}</select></div>
+            <div><label>Note (optional)</label><input value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          </div>
+          <button className="btn primary" disabled={busy}>Payment add karein</button>
+        </form>
+
+        <div className="box">
+          <h3 style={{ marginTop: 0 }}>Renew karein</h3>
+          <div className="grid2">
+            <div><label>Naya duration</label><select value={rDur} onChange={(e) => setRDur(e.target.value)}>{DURATIONS.map((d) => <option key={d}>{d}</option>)}</select></div>
+            <div><label>Nayi fee (Rs)</label><input inputMode="numeric" value={rFee} onChange={(e) => setRFee(e.target.value)} /></div>
+          </div>
+          <button className="btn" disabled={busy} onClick={renew}>Renew karein</button>
+          <p className="muted small">Naya period purani End Date se shuru hoga (ya aaj se, agar expire ho chuka hai). Naye period ka pending alag ginega.</p>
+        </div>
+
+        <h3>Payment history</h3>
+        {mine.length === 0 && <p className="muted">Abhi koi payment nahi.</p>}
+        {mine.map((p) => (
+          <div key={p.id} className="row between" style={{ padding: '6px 0', borderBottom: '1px solid #eceef5' }}>
+            <span><b>{inr(p.amount)}</b> <span className="muted small">{dmy(p.date)} - {p.mode}{p.note ? ` - ${p.note}` : ''}</span></span>
+            <button className="btn small-btn" onClick={() => delPay(p)}>Delete</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Clients() {
   const raw = useClients();
+  const { fees, payments } = useFinance(true);
+  const [payFor, setPayFor] = useState(null);
+  const [fRen, setFRen] = useState('');
   const clients = useMemo(() => raw.map(view).sort((a, b) => (a.startDate || '').localeCompare(b.startDate || '') || a.businessName.localeCompare(b.businessName)), [raw]);
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -165,19 +280,23 @@ export default function Clients() {
   const fileRef = useRef(null);
   const today = todayStr();
 
+  const soon = (d) => { const t = new Date(today); t.setDate(t.getDate() + 7); return d && d >= today && d <= t.toISOString().slice(0, 10); };
   const platforms = [...new Set(clients.map((c) => c.platform).filter(Boolean))];
   const rows = clients.filter((c) => {
     const hay = `${c.clientId} ${c.businessName} ${c.contact} ${c.platform}`.toLowerCase();
     return (!q || hay.includes(q.toLowerCase())) && (!fStatus || c.status === fStatus)
-      && (!fType || c.serviceType === fType) && (!fPlat || c.platform === fPlat);
+      && (!fType || c.serviceType === fType) && (!fPlat || c.platform === fPlat)
+      && (!fRen || (fRen === 'due' && c.status === 'Active' && soon(c.endDate))
+        || (fRen === 'expired' && c.status === 'Active' && c.endDate && c.endDate < today)
+        || (fRen === 'pending' && billing(c, fees, payments).pending > 0));
   });
-  const soon = (d) => { const t = new Date(today); t.setDate(t.getDate() + 7); return d && d >= today && d <= t.toISOString().slice(0, 10); };
   const stats = {
     total: clients.length,
     active: clients.filter((c) => c.status === 'Active').length,
     inactive: clients.filter((c) => c.status === 'Inactive').length,
     expiring: clients.filter((c) => c.status === 'Active' && soon(c.endDate)).length,
     expired: clients.filter((c) => c.status === 'Active' && c.endDate && c.endDate < today).length,
+    pendingAmt: clients.filter((c) => c.status === 'Active').reduce((a, c) => a + billing(c, fees, payments).pending, 0),
   };
 
   const save = async (f) => {
@@ -260,7 +379,8 @@ export default function Clients() {
         <span className="chip">Total: {stats.total}</span>
         <span className="chip">Active: {stats.active}</span>
         <span className="chip">Inactive: {stats.inactive}</span>
-        <span className="chip">7 din mein end: {stats.expiring}</span>
+        <span className="chip" style={{ cursor: 'pointer' }} onClick={() => setFRen('due')}>7 din mein renewal: {stats.expiring}</span>
+        <span className="chip" style={{ cursor: 'pointer', background: stats.pendingAmt ? '#fdeceb' : undefined, color: stats.pendingAmt ? '#c4302b' : undefined }} onClick={() => setFRen('pending')}>Pending payment: {inr(stats.pendingAmt)}</span>
         {stats.expired > 0 && <span className="chip" style={{ background: '#fdeceb', color: '#c4302b' }}>Date nikal gayi (Active): {stats.expired}</span>}
       </div>
 
@@ -280,6 +400,7 @@ export default function Clients() {
         <input placeholder="Search: naam, ID, number..." value={q} onChange={(e) => setQ(e.target.value)} style={{ minWidth: 240 }} />
         <select value={fStatus} onChange={(e) => setFStatus(e.target.value)}><option value="">Sab status</option><option>Active</option><option>Inactive</option></select>
         <select value={fType} onChange={(e) => setFType(e.target.value)}><option value="">New / Re-New</option><option>New</option><option>Re-New</option></select>
+        <select value={fRen} onChange={(e) => setFRen(e.target.value)}><option value="">Renewal / Payment</option><option value="due">Renewal due (7 din)</option><option value="expired">Expire ho gaye</option><option value="pending">Payment pending</option></select>
         <select value={fPlat} onChange={(e) => setFPlat(e.target.value)}><option value="">Sab platforms</option>{platforms.map((p) => <option key={p}>{p}</option>)}</select>
       </div>
 
@@ -287,7 +408,7 @@ export default function Clients() {
         <table>
           <thead>
             <tr><th>Sr</th><th>Client ID</th><th>Business Name</th><th>Platform</th><th>Contact</th><th>Start Date</th>
-              <th>Service Type</th><th>Duration</th><th>Status</th><th>End Date</th></tr>
+              <th>Service Type</th><th>Duration</th><th>Status</th><th>End Date</th><th>Fee</th><th>Mila</th><th>Pending</th><th></th></tr>
           </thead>
           <tbody>
             {rows.map((c, i) => (
@@ -301,13 +422,19 @@ export default function Clients() {
                 <td><span style={TYPE_STYLE[c.serviceType]}>{c.serviceType}</span></td>
                 <td>{c.duration ? <span style={durStyle(c.duration)}>{c.duration}</span> : '-'}</td>
                 <td><span style={STATUS_STYLE[c.status]}>{c.status}</span></td>
-                <td className={c.status === 'Active' && c.endDate && c.endDate < today ? 'red' : ''}>{dmy(c.endDate)}</td>
+                <td className={c.status === 'Active' && c.endDate && c.endDate < today ? 'red' : soon(c.endDate) && c.status === 'Active' ? 'amber' : ''}
+                  style={c.status === 'Active' && soon(c.endDate) ? { color: '#b45f06', fontWeight: 600 } : undefined}>{dmy(c.endDate)}</td>
+                {(() => { const b = billing(c, fees, payments); return (<>
+                  <td>{b.fee ? inr(b.fee) : '-'}</td><td>{b.fee ? inr(b.got) : '-'}</td>
+                  <td style={b.pending ? { color: '#c4302b', fontWeight: 600 } : undefined}>{b.fee ? inr(b.pending) : '-'}</td></>); })()}
+                <td onClick={(e) => e.stopPropagation()}><button className="btn small-btn" onClick={() => setPayFor(c.id)}>Payment / Renew</button></td>
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={10} className="muted">Koi client nahi mila.</td></tr>}
+            {rows.length === 0 && <tr><td colSpan={14} className="muted">Koi client nahi mila.</td></tr>}
           </tbody>
         </table>
       </div>
+      {payFor && clients.find((x) => x.id === payFor) && <PayModal client={clients.find((x) => x.id === payFor)} fees={fees} payments={payments} onClose={() => setPayFor(null)} />}
       {edit && <ClientForm initial={edit} onClose={() => setEdit(null)} onSave={save} onDelete={remove} busy={busy} err={err} />}
     </div>
   );
