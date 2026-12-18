@@ -53,3 +53,32 @@ export function useUpdates(profile) {
   }, [profile.id, profile.role]);
   return rows;
 }
+
+// Founder only: fees (clientFinance) aur payments. fees = { clientDocId: amount }
+export function useFinance(enabled = true) {
+  const [fees, setFees] = useState({});
+  const [payments, setPayments] = useState([]);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const u1 = onSnapshot(collection(db, 'clientFinance'), (s) => {
+      const m = {}; s.docs.forEach((d) => { m[d.id] = Number(d.data().fee) || 0; }); setFees(m);
+    }, () => setFees({}));
+    const u2 = onSnapshot(collection(db, 'payments'), (s) => {
+      const rows = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+      rows.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      setPayments(rows);
+    }, () => setPayments([]));
+    return () => { u1(); u2(); };
+  }, [enabled]);
+  return { fees, payments };
+}
+
+// Is cycle ka fee, mila hua aur pending
+export function billing(client, fees, payments) {
+  const fee = fees[client.id] || 0;
+  const got = payments.filter((p) => p.clientDocId === client.id && (p.cycleStart || '') === (client.startDate || ''))
+    .reduce((a, p) => a + (Number(p.amount) || 0), 0);
+  return { fee, got, pending: Math.max(fee - got, 0) };
+}
+
+export const inr = (n) => '\u20b9' + Number(n || 0).toLocaleString('en-IN');
